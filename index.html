@@ -4283,7 +4283,7 @@ function cajasClasificarMaleta(desc){
 }
 
 const CAJAS_CANAL_GRUPO = {
-  'Locales':'Offline', 'Concesiones':'Offline', 'Grandes Tiendas':'Offline', 'Distribuidor':'Offline', 'BTS Locales':'Offline', 'BTS Grandes Tiendas':'Offline', 'BTS Distribuidor':'Offline',
+  'Locales':'Offline', 'Concesiones':'Offline', 'Grandes Tiendas':'Offline', 'Distribuidor':'Offline', 'BTS Locales':'Offline', 'BTS Grandes Tiendas':'Offline', 'BTS Distribuidor':'Offline', 'BTS Otros':'Offline',
   'Ecommerce':'Online', 'Marketplace':'Online', 'Venta en verde':'Online', 'Venta en Verde':'Online',
 };
 function cajasGrupoCanal(canal){ return CAJAS_CANAL_GRUPO[canal] || 'Otros'; }
@@ -5642,7 +5642,7 @@ async function handleFile(file){
       const hora=/^\d{1,2}$/.test(horaStr) ? horaStr.padStart(2,'0')+':00:00' : horaStr.slice(0,8);
       const materialP=(r['Material']||r['material']||r['CodigoMaterial']||r['Codigo']||r['Articulo']||'').toString().trim();
       const tipoEntrega=(r['TipoEntrega']||r['Tipo Entrega']||r['tipo_entrega']||'').toString().trim();
-      const canal=normalizarCanalBTS((r['Canal']||'').toString().trim(), materialP, tipoEntrega);
+      const canal=normalizarCanalBTS((r['Canal']||'').toString().trim(), materialP, tipoEntrega, (r['Cliente']||r['ClienteNombre']||'').toString().trim());
       const ruta=(r['Ruta']||'').toString().trim();
       const mesa=(r['Meson']||r['MesaEmbalaje']||'').toString().trim();
       const entrega=(r['Entrega']||r['entrega']||'').toString().trim();
@@ -5813,7 +5813,7 @@ function handleEntregasDrop(e){
 // En la carga, la clase de entrega ZBTS marca el pedido; si no viene, o en producción,
 // se clasifica como BTS si el material pertenece a esta maestra.
 const BTS_RANGOS = [[2567639, 2568000], [2568037, 2568048]];
-const BTS_CANALES = ['BTS Locales','BTS Grandes Tiendas','BTS Distribuidor'];
+const BTS_CANALES = ['BTS Locales','BTS Grandes Tiendas','BTS Distribuidor','BTS Otros'];
 function esCanalBTS(c){ return String(c||'').toLowerCase().trim().indexOf('bts') === 0; }
 // Temporada BTS (hasta al menos marzo): BTS se considera en todos los cálculos.
 // Para volver a excluirlo de todo, cambiar a true.
@@ -5830,9 +5830,15 @@ function esMaterialBTS(m){
   return BTS_RANGOS.some(([x,y]) => n >= x && n <= y);
 }
 const BTS_BASE = ['locales','grandes tiendas','distribuidor'];   // Concesiones no trabaja BTS
-function normalizarCanalBTS(canal, material, clase){
+function normalizarCanalBTS(canal, material, clase, cliente){
   const c = String(canal||'').trim();
-  if(esCanalBTS(c)) return c;                           // ya viene como BTS (con o sin sufijo)
+  if(esCanalBTS(c)){
+    // El WMS entrega los pedidos BTS con canal "BTS" a secas: se separa por el nombre del cliente.
+    if(c.toLowerCase() === 'bts'){
+      return /^loc\b/i.test(String(cliente||'').trim()) ? 'BTS Locales' : 'BTS Otros';
+    }
+    return c;                                            // ya viene como "BTS Algo"
+  }
   if(BTS_BASE.indexOf(c.toLowerCase()) < 0) return c;   // Ecommerce, Marketplace, etc. no tienen BTS
   const claseBTS = /zbts|bts/i.test(String(clase||''));
   return (claseBTS || esMaterialBTS(material)) ? 'BTS ' + c : c;
@@ -5893,7 +5899,7 @@ async function handleEntregasFile(file){
 
       // GGTT no viene diferenciado: si el material está en la maestra BTS, pasa a canal BTS
       const canalOrig = canal;
-      canal = normalizarCanalBTS(canal, material, claseEnt);
+      canal = normalizarCanalBTS(canal, material, claseEnt, clientenombre);
       if(canal !== canalOrig){ ggttBtsFilas++; ggttBtsUds += cantidad; }
 
       // Usar fecha_creada como fecha_carga para que los registros queden en su semana correcta
@@ -8009,6 +8015,7 @@ async function buildEmailHTML(d, compact){
     {key:'BTS Locales',        color:'#F5A524',icon:'🎒'},
     {key:'BTS Grandes Tiendas',color:'#FF7A45',icon:'🎒'},
     {key:'BTS Distribuidor',   color:'#E056C4',icon:'🎒'},
+    {key:'BTS Otros',          color:'#A0AEC0',icon:'🎒'},
     {key:'Ecommerce',      color:'#0891B2',icon:'💻'},
     {key:'Marketplace',    color:'#DB2777',icon:'🛒'},
     {key:'Venta en verde', color:'#65A30D',icon:'🌿'},
@@ -9068,7 +9075,7 @@ function _renderFromCache(){
 
   // ── Tabla canal: columnas fijas, colores = headers, abreviaturas ──
   const CANAL_ABREV = {
-    'Locales':'LOC','Concesiones':'CONC','Grandes Tiendas':'GGTT','BTS Locales':'B-LOC','BTS Grandes Tiendas':'B-GGTT','BTS Distribuidor':'B-DIST',
+    'Locales':'LOC','Concesiones':'CONC','Grandes Tiendas':'GGTT','BTS Locales':'B-LOC','BTS Grandes Tiendas':'B-GGTT','BTS Distribuidor':'B-DIST','BTS Otros':'B-OTR',
     'Distribuidor':'DIST','Ecommerce':'ECO','Marketplace':'MKP','Venta en verde':'VEV'
   };
   // Grid: abrev(36) plan(32) carg(48) %c(28) emb(48) %e(28) tot(46) %f(30) = 296px + 7*2px gaps = 310px
@@ -9748,7 +9755,7 @@ async function cargarAnalisisGerUI(){
   }
 }
 const _AN_CANAL_COLORS = {
-  'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
+  'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4','BTS Otros':'#A0AEC0',
   'Distribuidor':'#FFBA4D','Ecommerce':'#FF6B6B','Marketplace':'#4DCFFF',
   'Venta en verde':'#A8FF78','Sin canal':'#8AAED4'
 };
@@ -12154,7 +12161,7 @@ function abrirDetalleArrastre(){
     totalEnt + ' entrega' + (totalEnt!==1?'s':'') + ' · ' + totalPend.toLocaleString('es-CL') + ' unidades pendientes';
 
   var canalColors = {
-    'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
+    'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4','BTS Otros':'#A0AEC0',
     'Distribuidor':'#FFBA4D','Ecommerce':'#FF6B6B','Marketplace':'#4DCFFF','Venta en Verde':'#A8FF78'
   };
 
@@ -12252,7 +12259,7 @@ async function abrirDetalleCarga(fecha){
     });
 
     var canalColors = {
-      'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
+      'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4','BTS Otros':'#A0AEC0',
       'Distribuidor':'#FFBA4D','Ecommerce':'#FF6B6B','Marketplace':'#4DCFFF','Venta en Verde':'#A8FF78'
     };
 
@@ -12977,7 +12984,7 @@ function _repRenderCard(uid, fecha, rowsUsr, rowsAyer){
     canalMap[c] = (canalMap[c]||0) + r.cantidad;
   });
   const CANAL_COLOR = {
-    'Locales':'#3B8FFF','Concesiones':'#FFBA4D','Grandes Tiendas':'#9A88FF','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
+    'Locales':'#3B8FFF','Concesiones':'#FFBA4D','Grandes Tiendas':'#9A88FF','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4','BTS Otros':'#A0AEC0',
     'Distribuidor':'#FF8A5B','Ecommerce':'#2ECC8A','Marketplace':'#FF6FA5','Venta en verde':'#65D6A0'
   };
   const canalEntries = Object.entries(canalMap).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
