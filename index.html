@@ -2670,7 +2670,7 @@ function capStandardsDelDia(fechaISO){
 // Clasifica una fila de producción en una de las 4 categorías del mix.
 // Devuelve null si es canal online (fuera del análisis) o no clasificable.
 function capClassify(canal, cliente, tipo){
-  const c = (canal||'').trim();
+  const c = (canal||'').trim().replace(/^BTS\s+/i,''); // BTS hereda la regla de su canal base
   const cli = (cliente||'').toUpperCase();
   const t = (tipo||'').toLowerCase();
   if(t==='insumo') return null; // excluir insumos, igual que el resto de la app
@@ -3027,7 +3027,7 @@ async function _capCargarHistorico(fechaFin){
 // SERIE DIARIA DE EMBALAJE — Total / Sin VAS / Con VAS  (+ Local / No local)
 // Regla VAS = la misma de capClassify (Grandes Tiendas y Concesiones = VAS;
 // Distribuidor = VAS solo Mercado Libre; Locales = sin VAS). ONLINE = SIN VAS.
-// Total = mismas exclusiones que el resto de la app (sin insumos, Anulada, BTS, Regula).
+// Total = mismas exclusiones que el resto de la app (sin insumos, Anulada, Regula; BTS incluido).
 // Incluye TODA la producción, esté o no el usuario en DB.
 // ============================================================
 let _capSerieChart = null, _capSerieModo = 'vas', _capSerieCache = [];
@@ -3155,7 +3155,7 @@ function _capDibujarSerie(){
       ${filasV}
       ${filaTot}
     </table></div>`;
-    if(elNota) elNota.textContent = 'VAS según regla por canal/cliente (Grandes Tiendas, Concesiones y Distribuidor Mercado Libre). Online cuenta como sin VAS. Maleta / No maleta según el tipo de producto (No maleta = línea). % VAS = (Con VAS maleta + no maleta) ÷ Total. Excluye insumos, Anulada, BTS y Regula.';
+    if(elNota) elNota.textContent = 'VAS según regla por canal/cliente (Grandes Tiendas, Concesiones y Distribuidor Mercado Libre). Online cuenta como sin VAS. Maleta / No maleta según el tipo de producto (No maleta = línea). % VAS = (Con VAS maleta + no maleta) ÷ Total. Excluye insumos, Anulada y Regula (BTS incluido).';
     return;
   }
   const filas = dias.map(d=>{
@@ -3185,8 +3185,8 @@ function _capDibujarSerie(){
       ${filas}
     </table>`;
   if(elNota) elNota.textContent = esVas
-    ? 'VAS según regla por canal/cliente (Grandes Tiendas, Concesiones y Distribuidor Mercado Libre). Online cuenta como sin VAS. Maleta / No maleta según el tipo de producto (No maleta = línea). Excluye insumos, Anulada, BTS y Regula.'
-    : 'Local = canal Locales; No local = Distribuidor, Grandes Tiendas, Concesiones y online. Maleta / No maleta según el tipo de producto (No maleta = línea). Excluye insumos, Anulada, BTS y Regula.';
+    ? 'VAS según regla por canal/cliente (Grandes Tiendas, Concesiones y Distribuidor Mercado Libre). Online cuenta como sin VAS. Maleta / No maleta según el tipo de producto (No maleta = línea). Excluye insumos, Anulada y Regula (BTS incluido).'
+    : 'Local = canal Locales; No local = Distribuidor, Grandes Tiendas, Concesiones y online. Maleta / No maleta según el tipo de producto (No maleta = línea). Excluye insumos, Anulada y Regula (BTS incluido).';
 }
 
 function capSerieCompartir(btn){
@@ -4283,7 +4283,7 @@ function cajasClasificarMaleta(desc){
 }
 
 const CAJAS_CANAL_GRUPO = {
-  'Locales':'Offline', 'Concesiones':'Offline', 'Grandes Tiendas':'Offline', 'Distribuidor':'Offline',
+  'Locales':'Offline', 'Concesiones':'Offline', 'Grandes Tiendas':'Offline', 'Distribuidor':'Offline', 'BTS Locales':'Offline', 'BTS Grandes Tiendas':'Offline', 'BTS Distribuidor':'Offline',
   'Ecommerce':'Online', 'Marketplace':'Online', 'Venta en verde':'Online', 'Venta en Verde':'Online',
 };
 function cajasGrupoCanal(canal){ return CAJAS_CANAL_GRUPO[canal] || 'Otros'; }
@@ -5640,7 +5640,9 @@ async function handleFile(file){
       const horaRaw=(r['Hora']!==undefined&&r['Hora']!==null&&r['Hora']!=='')?r['Hora']:(r['HoraEmbalaje']||r['ConfHora']||'');
       const horaStr=horaRaw.toString().trim();
       const hora=/^\d{1,2}$/.test(horaStr) ? horaStr.padStart(2,'0')+':00:00' : horaStr.slice(0,8);
-      const canal=(r['Canal']||'').toString().trim();
+      const materialP=(r['Material']||r['material']||r['CodigoMaterial']||r['Codigo']||r['Articulo']||'').toString().trim();
+      const tipoEntrega=(r['TipoEntrega']||r['Tipo Entrega']||r['tipo_entrega']||'').toString().trim();
+      const canal=normalizarCanalBTS((r['Canal']||'').toString().trim(), materialP, tipoEntrega);
       const ruta=(r['Ruta']||'').toString().trim();
       const mesa=(r['Meson']||r['MesaEmbalaje']||'').toString().trim();
       const entrega=(r['Entrega']||r['entrega']||'').toString().trim();
@@ -5674,6 +5676,11 @@ async function handleFile(file){
     const totalUds=rows.reduce((s,r)=>s+r.cantidad,0);
     const byTipo={maleta:0,linea:0,otro:0};
     rows.forEach(r=>byTipo[r.tipo]+=r.cantidad);
+    const btsUds={};
+    rows.forEach(r=>{ if(esCanalBTS(r.canal)) btsUds[r.canal]=(btsUds[r.canal]||0)+r.cantidad; });
+    const btsHtml=Object.keys(btsUds).length
+      ? '<br><strong>BTS:</strong> '+Object.entries(btsUds).sort((a,b)=>b[1]-a[1]).map(([c,u])=>c+' '+fmtN(u)).join(' · ')
+      : '';
 
     // Guardar datos pendientes en variable global (evita JSON gigante en onclick)
     window._pendingRows = rows;
@@ -5690,7 +5697,7 @@ async function handleFile(file){
       </div>
       <div style="font-size:12px;color:var(--txt2);margin-bottom:.75rem">
         <strong>Fechas:</strong> ${fechas.map(fmtFecha).join(', ')}<br>
-        <strong>Maletas:</strong> ${fmtN(byTipo.maleta)} · <strong>Línea:</strong> ${fmtN(byTipo.linea)} · <strong>Otro:</strong> ${fmtN(byTipo.otro)}
+        <strong>Maletas:</strong> ${fmtN(byTipo.maleta)} · <strong>Línea:</strong> ${fmtN(byTipo.linea)} · <strong>Otro:</strong> ${fmtN(byTipo.otro)}${btsHtml}
       </div>
       <button class="btn-main" onclick="confirmUpload()">
         Confirmar y subir a Supabase
@@ -5801,6 +5808,36 @@ function handleEntregasDrop(e){
   if(f) handleEntregasFile(f);
 }
 
+// ── BTS: maestra de materiales (Código BOM) ─────────────────────────────
+// Canales BTS: 'BTS Locales', 'BTS Grandes Tiendas', 'BTS Distribuidor' (clase de entrega ZBTS).
+// En la carga, la clase de entrega ZBTS marca el pedido; si no viene, o en producción,
+// se clasifica como BTS si el material pertenece a esta maestra.
+const BTS_RANGOS = [[2567639, 2568000], [2568037, 2568048]];
+const BTS_CANALES = ['BTS Locales','BTS Grandes Tiendas','BTS Distribuidor'];
+function esCanalBTS(c){ return String(c||'').toLowerCase().trim().indexOf('bts') === 0; }
+// Temporada BTS (hasta al menos marzo): BTS se considera en todos los cálculos.
+// Para volver a excluirlo de todo, cambiar a true.
+const EXCLUIR_BTS = false;
+const BTS_Q = EXCLUIR_BTS ? '&canal=not.like.BTS*' : '';
+function excluirBTS(c){ return EXCLUIR_BTS && esCanalBTS(c); }
+const CANALES_BTS = BTS_CANALES;
+function esMaterialBTS(m){
+  // Los materiales BTS son códigos numéricos de 7 dígitos (maestra BOM); los demás materiales
+  // son alfanuméricos (ej. 14732610411CNU) y no coinciden.
+  const t = String(m||'').trim();
+  if(!/^\d+$/.test(t)) return false;
+  const n = parseInt(t, 10);
+  return BTS_RANGOS.some(([x,y]) => n >= x && n <= y);
+}
+const BTS_BASE = ['locales','grandes tiendas','distribuidor'];   // Concesiones no trabaja BTS
+function normalizarCanalBTS(canal, material, clase){
+  const c = String(canal||'').trim();
+  if(esCanalBTS(c)) return c;                           // ya viene como BTS (con o sin sufijo)
+  if(BTS_BASE.indexOf(c.toLowerCase()) < 0) return c;   // Ecommerce, Marketplace, etc. no tienen BTS
+  const claseBTS = /zbts|bts/i.test(String(clase||''));
+  return (claseBTS || esMaterialBTS(material)) ? 'BTS ' + c : c;
+}
+
 async function handleEntregasFile(file){
   if(!file) return;
   const preview = document.getElementById('entregas-preview');
@@ -5832,6 +5869,7 @@ async function handleEntregasFile(file){
     const seen = new Set();
     const rows = [];
     let totalUds = 0;
+    let ggttBtsFilas = 0, ggttBtsUds = 0;
 
     data.forEach(r => {
       const concat = (r['Concatenado']||r['concatenado']||'').toString().trim();
@@ -5844,13 +5882,19 @@ async function handleEntregasFile(file){
       const material     = (r['Material']||r['material']||'').toString().trim();
       const materialDesc = (r['MaterialDescripcion']||r['material_desc']||'').toString().trim();
       const cantidad     = parseInt(r['Cantidad']||r['cantidad']||1) || 1;
-      const canal        = (r['Canal']||r['canal']||'').toString().trim();
+      let canal          = (r['Canal']||r['canal']||'').toString().trim();
+      const claseEnt     = (r['Clase']||r['ClaseEntrega']||r['Clase Entrega']||r['Clase de entrega']||r['clase_entrega']||'').toString().trim();
       const tipo         = (r['TipoProducto']||r['tipo_producto']||'').toString().trim();
       const clientenombre  = (r['ClienteNombre']||r['clientenombre']||r['Cliente']||'').toString().trim();
       const ruta           = (r['Ruta']||r['ruta']||'').toString().trim();
       const estado          = (r['Estado']||r['estado']||'').toString().trim();
 
       if(!idEntrega || !fechaCreada) return;
+
+      // GGTT no viene diferenciado: si el material está en la maestra BTS, pasa a canal BTS
+      const canalOrig = canal;
+      canal = normalizarCanalBTS(canal, material, claseEnt);
+      if(canal !== canalOrig){ ggttBtsFilas++; ggttBtsUds += cantidad; }
 
       // Usar fecha_creada como fecha_carga para que los registros queden en su semana correcta
       // aunque el archivo se suba días después
@@ -5886,6 +5930,7 @@ async function handleEntregasFile(file){
             <div style="font-size:20px;font-weight:900;color:#2ECC8A">${totalUds.toLocaleString('es-CL')}</div>
           </div>
         </div>
+        ${ggttBtsFilas ? `<div style="margin-bottom:10px;padding:8px 10px;background:#1A1230;border:1px solid #6D3FD1;border-radius:8px;font-size:11px;color:#C9B5FF">🎒 ${ggttBtsFilas.toLocaleString('es-CL')} registros (${ggttBtsUds.toLocaleString('es-CL')} uds) de Grandes Tiendas reclasificados como BTS según la maestra de materiales</div>` : ''}
         <div style="font-size:11px;color:#4D7AAA;margin-bottom:6px;font-weight:600">POR CANAL</div>
         ${Object.entries(canales).sort((a,b)=>b[1]-a[1]).map(([c,u])=>
           `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid #0D1F38;font-size:12px">
@@ -6236,7 +6281,7 @@ async function loadEquipo(){
       canal[c]=(canal[c]||0)+r.cantidad;
     });
     // ── CANAL OFFLINE — banner rediseñado estilo Online ──
-    const CANALES_OFFLINE_EQ = ['Locales','Concesiones','Grandes Tiendas','Distribuidor'];
+    const CANALES_OFFLINE_EQ = ['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS];
     const canalCard=document.getElementById('eq-canales-card');
     const canalEl=document.getElementById('eq-canales');
     const totOffline = CANALES_OFFLINE_EQ.reduce((s,c)=>s+(canal[c]||0),0);
@@ -7730,7 +7775,7 @@ function buildBloqueSemanalemail(p){
   const bw = Math.min(Math.round(pctAv),100);
 
   // Filas de canales compactas
-  const OFFLINE=['Locales','Concesiones','Grandes Tiendas','Distribuidor'];
+  const OFFLINE=['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS];
   const ONLINE=['Ecommerce','Marketplace','Venta en verde'];
   function grupo(nombre, lista){
     const rows = (canalesPlan||[]).filter(c=>lista.includes(c.canal)).map(c=>{
@@ -7961,6 +8006,9 @@ async function buildEmailHTML(d, compact){
     {key:'Concesiones',    color:'#16A34A',icon:'🏷️'},
     {key:'Grandes Tiendas',color:'#9333EA',icon:'🛍️'},
     {key:'Distribuidor',   color:'#EA580C',icon:'🚚'},
+    {key:'BTS Locales',        color:'#F5A524',icon:'🎒'},
+    {key:'BTS Grandes Tiendas',color:'#FF7A45',icon:'🎒'},
+    {key:'BTS Distribuidor',   color:'#E056C4',icon:'🎒'},
     {key:'Ecommerce',      color:'#0891B2',icon:'💻'},
     {key:'Marketplace',    color:'#DB2777',icon:'🛒'},
     {key:'Venta en verde', color:'#65A30D',icon:'🌿'},
@@ -8202,10 +8250,10 @@ async function cargarPlanCompacto(){
     const fLun      = fechaLocalStr(lun);
     const fHasta    = hoyStr <= vieStr ? hoyStr : vieStr;
 
-    // Producción acumulada semana actual (sin insumos, anuladas, BTS)
+    // Producción acumulada semana actual (sin insumos ni anuladas; BTS incluido)
     // usando sbFetchAll que ya maneja paginación y RLS
     const prodRaw = await sbFetchAll(
-      `produccion?select=usuario,canal,tipo,cantidad&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`
+      `produccion?select=usuario,canal,tipo,cantidad&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`
     );
     const prodFilt = (prodRaw||[]); // total: incluye usuarios no mapeados en DB
 
@@ -8251,7 +8299,7 @@ async function cargarPlanCompacto(){
     </div>`;
 
     // Barras por canal
-    const ORDEN=['Locales','Concesiones','Grandes Tiendas','Distribuidor','Ecommerce','Marketplace','Venta en verde'];
+    const ORDEN=['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS,'Ecommerce','Marketplace','Venta en verde'];
     ORDEN.forEach(canal=>{
       const meta=metaMap[canal]||0, prod=prodMap[canal]||0;
       if(!meta&&!prod) return;
@@ -8374,7 +8422,7 @@ function renderResumenEjecutivo(p){
   }
 
   // ── Canal más atrasado (vs su propia meta proporcional) ──────────────────
-  const ORDEN_CANALES=['Locales','Concesiones','Grandes Tiendas','Distribuidor','Ecommerce','Marketplace','Venta en verde'];
+  const ORDEN_CANALES=['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS,'Ecommerce','Marketplace','Venta en verde'];
   const masAtrasado = ORDEN_CANALES
     .filter(cn=>metaCanalMap[cn]>0)
     .map(cn=>{
@@ -8847,7 +8895,7 @@ function _renderFromCache(){
   const {planRaw, prodRawSemana, entregasRawSemana, backlogPorCanal,
          diasSem, lunObj, vieObj, domObj} = _planCache;
   const totalBacklog = Object.keys(backlogPorCanal||{}).reduce(function(s,c){ return s+((backlogPorCanal[c]||{}).pendiente||0); },0);
-  const CANALES_OFFLINE = ['Locales','Concesiones','Grandes Tiendas','Distribuidor'];
+  const CANALES_OFFLINE = ['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS];
   const CANALES_ONLINE  = ['Ecommerce','Marketplace','Venta en verde'];
 
   // Fechas recomputadas (solo date math, sin red)
@@ -8875,7 +8923,7 @@ function _renderFromCache(){
     const tp=(r.tipo_producto||'').toString().trim().toLowerCase();
     if(tp==='insumo') return;
     const c=(r.canal||'').toString().trim(), cLow=c.toLowerCase();
-    if(cLow==='anulada'||cLow==='regula'||cLow==='bts') return;
+    if(cLow==='anulada'||cLow==='regula'||excluirBTS(cLow)) return;
     const q=Number(r.cantidad)||0;
     entregasPorCanal[c]=(entregasPorCanal[c]||0)+q; totalEntregas+=q;
     if(tp==='maleta') entregasPorTipo.maleta+=q; else entregasPorTipo.linea+=q;
@@ -8884,7 +8932,7 @@ function _renderFromCache(){
     const tp=(r.tipo_producto||'').toString().trim().toLowerCase();
     if(tp==='insumo') return;
     const cLow=(r.canal||'').toString().trim().toLowerCase();
-    if(cLow==='anulada'||cLow==='regula'||cLow==='bts') return;
+    if(cLow==='anulada'||cLow==='regula'||excluirBTS(cLow)) return;
     const fc=(r.fecha_carga||'').toString().trim().slice(0,10);
     if(fc) entregasPorFecha[fc]=(entregasPorFecha[fc]||0)+(Number(r.cantidad)||0);
   });
@@ -8990,7 +9038,7 @@ function _renderFromCache(){
     const tp=(r.tipo_producto||'').toString().trim().toLowerCase();
     if(tp==='insumo') return;
     const c=(r.canal||'').toString().trim(), cLow=c.toLowerCase();
-    if(cLow==='anulada'||cLow==='regula'||cLow==='bts') return;
+    if(cLow==='anulada'||cLow==='regula'||excluirBTS(cLow)) return;
     const q=Number(r.cantidad)||0;
     if(tp==='maleta'){ cargMaletaPorCanal[c]=(cargMaletaPorCanal[c]||0)+q; }
     else { cargLineaPorCanal[c]=(cargLineaPorCanal[c]||0)+q; }
@@ -9020,7 +9068,7 @@ function _renderFromCache(){
 
   // ── Tabla canal: columnas fijas, colores = headers, abreviaturas ──
   const CANAL_ABREV = {
-    'Locales':'LOC','Concesiones':'CONC','Grandes Tiendas':'GGTT',
+    'Locales':'LOC','Concesiones':'CONC','Grandes Tiendas':'GGTT','BTS Locales':'B-LOC','BTS Grandes Tiendas':'B-GGTT','BTS Distribuidor':'B-DIST',
     'Distribuidor':'DIST','Ecommerce':'ECO','Marketplace':'MKP','Venta en verde':'VEV'
   };
   // Grid: abrev(36) plan(32) carg(48) %c(28) emb(48) %e(28) tot(46) %f(30) = 296px + 7*2px gaps = 310px
@@ -9632,9 +9680,9 @@ async function cargarAnalisisGerUI(){
     const fHastaSem= hoyISO <= fVieReal ? hoyISO : fVieReal;
 
     const [rows14, planRaw, rowsSem] = await Promise.all([
-      sbFetchAll(`produccion?select=fecha,canal,tipo,cantidad&fecha=gte.${hace13}&fecha=lte.${hoyISO}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`),
+      sbFetchAll(`produccion?select=fecha,canal,tipo,cantidad&fecha=gte.${hace13}&fecha=lte.${hoyISO}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`),
       sbFetchAll(`plan_carga?select=canal,tipo,unidades_plan&semana_iso=eq.${semActual}&anio=eq.${anio}`),
-      sbFetchAll(`produccion?select=usuario,canal,tipo,cantidad,fecha&fecha=gte.${fLunSem}&fecha=lte.${fHastaSem}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`)
+      sbFetchAll(`produccion?select=usuario,canal,tipo,cantidad,fecha&fecha=gte.${fLunSem}&fecha=lte.${fHastaSem}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`)
     ]);
     const rowsSemDB = (rowsSem||[]); // total: incluye usuarios no mapeados en DB
 
@@ -9673,7 +9721,7 @@ async function cargarAnalisisGerUI(){
     const diasFaltantes = diasMatriz.filter(f=>f<hace13);
     if(diasFaltantes.length){
       const fIniExtra=diasFaltantes[0], fFinExtra=diasFaltantes[diasFaltantes.length-1];
-      const extra = await sbFetchAll(`produccion?select=fecha,canal,tipo,cantidad&fecha=gte.${fIniExtra}&fecha=lte.${fFinExtra}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`);
+      const extra = await sbFetchAll(`produccion?select=fecha,canal,tipo,cantidad&fecha=gte.${fIniExtra}&fecha=lte.${fFinExtra}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`);
       rowsMatriz = rowsMatriz.concat(extra||[]);
     }
     const matrizDatos={}, totalPorCanalMatriz={};
@@ -9700,7 +9748,7 @@ async function cargarAnalisisGerUI(){
   }
 }
 const _AN_CANAL_COLORS = {
-  'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A',
+  'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
   'Distribuidor':'#FFBA4D','Ecommerce':'#FF6B6B','Marketplace':'#4DCFFF',
   'Venta en verde':'#A8FF78','Sin canal':'#8AAED4'
 };
@@ -9787,7 +9835,7 @@ function _anRenderAvance(){
     el.innerHTML = `<div class="empty">Sin plan cargado para la Semana ${d.semActual}.</div>`;
     return;
   }
-  const ORDEN = ['Locales','Concesiones','Grandes Tiendas','Distribuidor','Ecommerce','Marketplace','Venta en verde'];
+  const ORDEN = ['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS,'Ecommerce','Marketplace','Venta en verde'];
   const filas = ORDEN.filter(c=>d.metaCanalMap[c]>0).map(canal=>{
     const meta = d.metaCanalMap[canal]||0;
     const prod = d.prodCanalMap[canal]||0;
@@ -9853,7 +9901,7 @@ function _anRenderMatriz(){
 
 
 async function cargarPlanSemanal(){
-  const CANALES_OFFLINE = ['Locales','Concesiones','Grandes Tiendas','Distribuidor'];
+  const CANALES_OFFLINE = ['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS];
   const CANALES_ONLINE  = ['Ecommerce','Marketplace','Venta en verde'];
 
   // Actualizar estado del botón siguiente
@@ -9920,7 +9968,7 @@ async function cargarPlanSemanal(){
   const hdr = {headers:{'apikey':SUPA_KEY,'Authorization':'Bearer '+SUPA_KEY}};
   const [resPlan, resProd0, resEntregas0] = await Promise.all([
     fetch(`${SUPA_URL}/rest/v1/plan_carga?select=canal,tipo,unidades_plan&semana_iso=eq.${planSemActual}&anio=eq.${anio}`, hdr),
-    fetch(`${SUPA_URL}/rest/v1/produccion?select=usuario,canal,tipo,cantidad,fecha,entrega&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc&limit=1000&offset=0`, hdr),
+    fetch(`${SUPA_URL}/rest/v1/produccion?select=usuario,canal,tipo,cantidad,fecha,entrega&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc&limit=1000&offset=0`, hdr),
     fetch(`${SUPA_URL}/rest/v1/entregas_carga?select=id_entrega,canal,tipo_producto,cantidad,fecha_carga,estado&fecha_carga=gte.${fLun}&fecha_carga=lte.${fHastaEntregas}&order=fecha_carga.asc,id.asc&limit=1000&offset=0`, hdr)
   ]);
   const planRaw = await resPlan.json();
@@ -9958,7 +10006,7 @@ async function cargarPlanSemanal(){
     if(tp === 'insumo') return; // excluir insumos de los KPIs
     const c = (r.canal||'').toString().trim();
     const cLow = c.toLowerCase();
-    if(cLow === 'anulada' || cLow === 'regula' || cLow === 'bts') return; // excluir anuladas, regularizaciones y BTS
+    if(cLow === 'anulada' || cLow === 'regula' || excluirBTS(cLow)) return; // excluir anuladas, regularizaciones y BTS
     const q = Number(r.cantidad)||0;
     entregasPorCanal[c] = (entregasPorCanal[c]||0) + q;
     totalEntregas += q;
@@ -9971,7 +10019,7 @@ async function cargarPlanSemanal(){
     const tp = (r.tipo_producto||'').toString().trim().toLowerCase();
     if(tp === 'insumo') return;
     const cLow = (r.canal||'').toString().trim().toLowerCase();
-    if(cLow === 'anulada' || cLow === 'regula' || cLow === 'bts') return;
+    if(cLow === 'anulada' || cLow === 'regula' || excluirBTS(cLow)) return;
     const fc = (r.fecha_carga||'').toString().trim().slice(0,10);
     if(fc) entregasPorFecha[fc] = (entregasPorFecha[fc]||0) + (Number(r.cantidad)||0);
   });
@@ -10006,9 +10054,9 @@ async function cargarPlanSemanal(){
         // Entregas S-1 — excluir insumos en el filtro de cantidad > 0
         sbFetchAll('entregas_carga?select=id_entrega,fecha_creada,cantidad,tipo_producto,canal,clientenombre,ruta,estado&fecha_creada=gte.'+fLunAnt+'&fecha_creada=lte.'+fDomAnt+'&order=fecha_creada.asc,id.asc'),
         // Lo que se embaló EN S-1 (para descontar del arrastre inicial)
-        sbFetchAll('produccion?select=entrega,cantidad,usuario&fecha=gte.'+fLunAnt+'&fecha=lte.'+fDomAnt+'&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc'),
+        sbFetchAll('produccion?select=entrega,cantidad,usuario&fecha=gte.'+fLunAnt+'&fecha=lte.'+fDomAnt+'&canal=neq.Anulada'+BTS_Q+'&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc'),
         // Producción de esta semana
-        sbFetchAll('produccion?select=entrega,cantidad,usuario,fecha,canal&fecha=gte.'+fLun+'&fecha=lte.'+vieLocal+'&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc')
+        sbFetchAll('produccion?select=entrega,cantidad,usuario,fecha,canal&fecha=gte.'+fLun+'&fecha=lte.'+vieLocal+'&canal=neq.Anulada'+BTS_Q+'&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc')
       ]);
 
       var entregasAnt = _bkRes[0]||[];
@@ -10025,7 +10073,7 @@ async function cargarPlanSemanal(){
         var qty = Number(r.cantidad)||0;
         if(!id || !qty) return;
         if((r.tipo_producto||'').toLowerCase().trim() === 'insumo') return;
-        if(_excCanal[(r.canal||'').toLowerCase().trim()]) return;
+        if(_excCanal[(r.canal||'').toLowerCase().trim()] || excluirBTS(r.canal)) return;
         // Excluir rutas SSTT y REGULA
         var _rutaUp = (r.ruta||'').toUpperCase().trim();
         if(_rutaUp.includes('SSTT') || _rutaUp.includes('REGULA')) return;
@@ -10127,7 +10175,7 @@ async function cargarPlanSemanal(){
   if(prodRaw.length === 1000){
     let offset = 1000;
     while(true){
-      const rp  = await fetch(`${SUPA_URL}/rest/v1/produccion?select=usuario,canal,tipo,cantidad,fecha,entrega&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc&limit=1000&offset=${offset}`, hdr);
+      const rp  = await fetch(`${SUPA_URL}/rest/v1/produccion?select=usuario,canal,tipo,cantidad,fecha,entrega&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc&limit=1000&offset=${offset}`, hdr);
       const pg  = await rp.json();
       if(!Array.isArray(pg)||!pg.length) break;
       prodRaw   = prodRaw.concat(pg);
@@ -10211,7 +10259,7 @@ function diasHabileSem(lun, vie, hastaDate){
 }
 
 async function exportarPlanPDF(){
-  const CANALES_OFFLINE = ['Locales','Concesiones','Grandes Tiendas','Distribuidor'];
+  const CANALES_OFFLINE = ['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS];
   const CANALES_ONLINE  = ['Ecommerce','Marketplace','Venta en verde'];
   try{
   const { jsPDF } = window.jspdf;
@@ -10235,7 +10283,7 @@ async function exportarPlanPDF(){
   let prodRaw=[], offset=0;
   while(true){
     const rp=await fetch(
-      `${SUPA_URL}/rest/v1/produccion?select=canal,tipo,cantidad&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&limit=1000&offset=${offset}`,
+      `${SUPA_URL}/rest/v1/produccion?select=canal,tipo,cantidad&fecha=gte.${fLun}&fecha=lte.${fHasta}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&limit=1000&offset=${offset}`,
       {headers:{'apikey':SUPA_KEY,'Authorization':'Bearer '+SUPA_KEY}}
     );
     const pg=await rp.json();
@@ -10435,7 +10483,7 @@ async function fetchRptDatos(fechaParam) {
       porFecha[r.fecha]=(porFecha[r.fecha]||0)+r.cantidad;
   });
   const totalHoy=Object.values(porCanal).reduce((a,b)=>a+b,0);
-  const offline=['Locales','Concesiones','BTS','Grandes Tiendas','Distribuidor'].reduce((s,k)=>s+(porCanal[k]||0),0);
+  const offline=['Locales','Concesiones','BTS','Grandes Tiendas','Distribuidor',...CANALES_BTS].reduce((s,k)=>s+(porCanal[k]||0),0);
   const online=['Marketplace','Ecommerce','Venta en verde'].reduce((s,k)=>s+(porCanal[k]||0),0);
   const fechas=Object.keys(porFecha).sort();
   const valTend=fechas.map(f=>porFecha[f]);
@@ -10489,7 +10537,7 @@ async function fetchRptDatos(fechaParam) {
         const _fLunAntP = fechaLocalStr(_lunAntP), _fDomAntP = fechaLocalStr(_domAntP);
         _promS1 = (async()=>{
           const entregas = await sbFetchAll('entregas_carga?select=id_entrega,fecha_creada,cantidad,tipo_producto,canal,clientenombre,ruta,estado&fecha_creada=gte.'+_fLunAntP+'&fecha_creada=lte.'+_fDomAntP+'&order=fecha_creada.asc,id.asc')||[];
-          const prod = await sbFetchAll('produccion?select=entrega,cantidad,usuario&fecha=gte.'+_fLunAntP+'&fecha=lte.'+_fDomAntP+'&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc')||[];
+          const prod = await sbFetchAll('produccion?select=entrega,cantidad,usuario&fecha=gte.'+_fLunAntP+'&fecha=lte.'+_fDomAntP+'&canal=neq.Anulada'+BTS_Q+'&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc')||[];
           return {entregas, prod};
         })();
         _promS1.catch(()=>{}); // evita "unhandled rejection"; el error real se captura al esperarla en el try del arrastre
@@ -10497,7 +10545,7 @@ async function fetchRptDatos(fechaParam) {
 
       // Producción acumulada de ESA semana via sbFetchAll
       const prodPlan = await sbFetchAll(
-        `produccion?select=usuario,canal,tipo,cantidad,entrega&fecha=gte.${fIniW}&fecha=lte.${fHastaW}&canal=neq.Anulada&canal=neq.BTS&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`
+        `produccion?select=usuario,canal,tipo,cantidad,entrega&fecha=gte.${fIniW}&fecha=lte.${fHastaW}&canal=neq.Anulada${BTS_Q}&canal=neq.Regula&tipo=neq.insumo&order=fecha.asc,id.asc`
       );
 
       // Días hábiles de la semana
@@ -10517,7 +10565,7 @@ async function fetchRptDatos(fechaParam) {
       const ritmoW=dTW>0?Math.round(totalProdW/dTW):0;
       const metaDiaW=dRW>0?Math.max(Math.round((totalMetaW-totalProdW)/dRW),0):0;
 
-      const ORDEN_EMAIL=['Locales','Concesiones','Grandes Tiendas','Distribuidor','Ecommerce','Marketplace','Venta en verde'];
+      const ORDEN_EMAIL=['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS,'Ecommerce','Marketplace','Venta en verde'];
       const canalesPlanW=ORDEN_EMAIL.filter(cn=>metaMapW[cn]).map(canal=>{
         const meta=Math.round(metaMapW[canal]||0), prod=Math.round(prodMapW[canal]||0);
         const pct=meta>0?Math.round(prod/meta*100):0;
@@ -10539,7 +10587,7 @@ async function fetchRptDatos(fechaParam) {
           .filter(r=>{
             const tp=(r.tipo_producto||'').toString().trim().toLowerCase();
             const cn=(r.canal||'').toString().trim().toLowerCase();
-            return tp!=='insumo' && cn!=='anulada' && cn!=='regula' && cn!=='bts';
+            return tp!=='insumo' && cn!=='anulada' && cn!=='regula' && !excluirBTS(cn);
           })
           .reduce((s,r)=>s+Number(r.cantidad||0),0);
         idsEstaSemanaW = new Set(
@@ -10547,7 +10595,7 @@ async function fetchRptDatos(fechaParam) {
             .filter(r=>{
               const tp=(r.tipo_producto||'').toString().trim().toLowerCase();
               const cn=(r.canal||'').toString().trim().toLowerCase();
-              return tp!=='insumo' && cn!=='anulada' && cn!=='regula' && cn!=='bts';
+              return tp!=='insumo' && cn!=='anulada' && cn!=='regula' && !excluirBTS(cn);
             })
             .map(r=>(r.id_entrega||'').toString().trim())
             .filter(Boolean)
@@ -10586,7 +10634,7 @@ async function fetchRptDatos(fechaParam) {
             const qty = Number(r.cantidad)||0;
             if(!id || !qty) return;
             if((r.tipo_producto||'').toLowerCase().trim() === 'insumo') return;
-            if(_excCanalW[(r.canal||'').toLowerCase().trim()]) return;
+            if(_excCanalW[(r.canal||'').toLowerCase().trim()] || excluirBTS(r.canal)) return;
             const _rutaUpW = (r.ruta||'').toUpperCase().trim();
             if(_rutaUpW.includes('SSTT') || _rutaUpW.includes('REGULA')) return;
             const _cliExcVEVW = ['COMERCIALIZADORA S.A. CD','LA POLAR NUEVO CD'];
@@ -10724,7 +10772,9 @@ async function handlePlanFile(file){
   const CANAL_MAP={'Locales':'Locales','Concesiones':'Concesiones','Venta a GGTT':'Grandes Tiendas',
     'Distribuidores':'Distribuidor','Modalidades Full (Meli u Otro)':'Marketplace',
     'Ecommerce Propio':'Ecommerce','Marketplace':'Marketplace',
-    'Venta en Verde':'Venta en verde','Venta en verde':'Venta en verde'};
+    'Venta en Verde':'Venta en verde','Venta en verde':'Venta en verde',
+    'BTS Locales':'BTS Locales','BTS Grandes Tiendas':'BTS Grandes Tiendas','BTS Venta a GGTT':'BTS Grandes Tiendas',
+    'BTS Distribuidor':'BTS Distribuidor','BTS Distribuidores':'BTS Distribuidor'};
   const TIPO_MAP={'Línea':'linea','Linea':'linea','linea':'linea','Maleta':'maleta','maleta':'maleta'};
   const SKIP_ROWS=new Set(['Total Offline','Total Online','Total','Total Línea Offline',
     'Total Maleta Offline','Total Línea Online','Total Maleta Online','Total Línea',
@@ -11913,7 +11963,7 @@ async function loadGerente(){
 async function cargarTendenciasGerente(semHoy, anio, lineChart){
   const el = document.getElementById('ger-tendencias');
   if(!el) return;
-  const CANALES_OFF = ['Locales','Concesiones','Grandes Tiendas','Distribuidor'];
+  const CANALES_OFF = ['Locales','Concesiones','Grandes Tiendas','Distribuidor',...CANALES_BTS];
   const CANALES_ON  = ['Ecommerce','Marketplace','Venta en Verde'];
   function fStr(d){ const y=d.getFullYear(),m=String(d.getMonth()+1).padStart(2,'0'),dd=String(d.getDate()).padStart(2,'0'); return y+'-'+m+'-'+dd; }
   const hoy = fStr(new Date());
@@ -12104,7 +12154,7 @@ function abrirDetalleArrastre(){
     totalEnt + ' entrega' + (totalEnt!==1?'s':'') + ' · ' + totalPend.toLocaleString('es-CL') + ' unidades pendientes';
 
   var canalColors = {
-    'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A',
+    'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
     'Distribuidor':'#FFBA4D','Ecommerce':'#FF6B6B','Marketplace':'#4DCFFF','Venta en Verde':'#A8FF78'
   };
 
@@ -12175,7 +12225,7 @@ async function abrirDetalleCarga(fecha){
     var data = (rows||[]).filter(function(r){
       if((r.tipo_producto||'').toLowerCase().trim() === 'insumo') return false;
       var cLow = (r.canal||'').toLowerCase().trim();
-      if(cLow === 'anulada' || cLow === 'regula' || cLow === 'bts') return false;
+      if(cLow === 'anulada' || cLow === 'regula' || excluirBTS(cLow)) return false;
       var rutaUp = (r.ruta||'').toUpperCase().trim();
       if(rutaUp.includes('SSTT') || rutaUp.includes('REGULA')) return false;
       if(_cliExcVEV.indexOf((r.clientenombre||'').trim().toUpperCase()) !== -1 && cLow === 'venta en verde') return false;
@@ -12202,7 +12252,7 @@ async function abrirDetalleCarga(fecha){
     });
 
     var canalColors = {
-      'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A',
+      'Locales':'#3B8FFF','Concesiones':'#9A88FF','Grandes Tiendas':'#2ECC8A','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
       'Distribuidor':'#FFBA4D','Ecommerce':'#FF6B6B','Marketplace':'#4DCFFF','Venta en Verde':'#A8FF78'
     };
 
@@ -12927,7 +12977,7 @@ function _repRenderCard(uid, fecha, rowsUsr, rowsAyer){
     canalMap[c] = (canalMap[c]||0) + r.cantidad;
   });
   const CANAL_COLOR = {
-    'Locales':'#3B8FFF','Concesiones':'#FFBA4D','Grandes Tiendas':'#9A88FF',
+    'Locales':'#3B8FFF','Concesiones':'#FFBA4D','Grandes Tiendas':'#9A88FF','BTS Locales':'#F5A524','BTS Grandes Tiendas':'#FF7A45','BTS Distribuidor':'#E056C4',
     'Distribuidor':'#FF8A5B','Ecommerce':'#2ECC8A','Marketplace':'#FF6FA5','Venta en verde':'#65D6A0'
   };
   const canalEntries = Object.entries(canalMap).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]);
