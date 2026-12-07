@@ -5835,7 +5835,10 @@ function normalizarCanalBTS(canal, material, clase, cliente){
   if(esCanalBTS(c)){
     // El WMS entrega los pedidos BTS con canal "BTS" a secas: se separa por el nombre del cliente.
     if(c.toLowerCase() === 'bts'){
-      return /^loc\b/i.test(String(cliente||'').trim()) ? 'BTS Locales' : 'BTS Otros';
+      const cl = String(cliente||'').trim();
+      if(/^loc\b/i.test(cl)) return 'BTS Locales';
+      if(/^(falabella|paris|e-commerce|la polar|hites|ripley|cencosud|comercial\s+eccsa|comercializadora)/i.test(cl)) return 'BTS Grandes Tiendas';
+      return 'BTS Otros';
     }
     return c;                                            // ya viene como "BTS Algo"
   }
