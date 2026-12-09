@@ -5837,7 +5837,7 @@ function normalizarCanalBTS(canal, material, clase, cliente){
     if(c.toLowerCase() === 'bts'){
       const cl = String(cliente||'').trim();
       if(/^loc\b/i.test(cl)) return 'BTS Locales';
-      if(/^(falabella|paris|e-commerce|la polar|hites|ripley|cencosud|comercial\s+eccsa|comercializadora)/i.test(cl)) return 'BTS Grandes Tiendas';
+      if(/^(falabella|paris|e-commerce|la polar|hites|ripley|cencosud|comercial\s+eccsa|comerciall?izadora)/i.test(cl)) return 'BTS Grandes Tiendas';
       return 'BTS Otros';
     }
     return c;                                            // ya viene como "BTS Algo"
