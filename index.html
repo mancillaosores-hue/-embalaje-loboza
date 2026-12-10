@@ -1663,23 +1663,22 @@ input[type="month"], input[type="week"]{
     <div id="embalaje-resultado"></div>
   </div>
 
-  <!-- TAB: BTS (carga y producción separadas del resto) -->
+  <!-- TAB: BTS (solo BTS: carga y producción) -->
   <div id="st-bts" style="display:none">
     <div class="card" style="margin-bottom:0">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <div>
-          <div class="card-title" style="margin:0">🎒 BTS · Carga y producción</div>
-          <div style="font-size:11px;color:var(--txt2);margin-top:2px">BTS separado del resto de los canales</div>
-        </div>
+        <div class="card-title" style="margin:0">🎒 BTS · Carga y embalado</div>
         <div style="display:flex;gap:6px;align-items:center">
-          <select id="bts-rango" onchange="btsSetRango(this.value)" style="background:var(--card2,#111C30);color:var(--txt,#E8F1FF);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:7px 8px;font-size:12px">
-            <option value="7">Últimos 7 días</option>
-            <option value="14" selected>Últimos 14 días</option>
-            <option value="30">Últimos 30 días</option>
-            <option value="60">Últimos 60 días</option>
-          </select>
-          <button class="btn-ghost" onclick="cargarBtsUI()">↻</button>
+          <button class="btn-ghost" id="bts-m-todo" onclick="btsSetModo('todo')">Todo</button>
+          <button class="btn-ghost" id="bts-m-dia" onclick="btsSetModo('dia')">Día</button>
+          <button class="btn-ghost" id="bts-m-semana" onclick="btsSetModo('semana')">Semana</button>
+          <button class="btn-ghost" onclick="cargarBtsUI(true)" title="Recargar">↻</button>
         </div>
+      </div>
+      <div id="bts-nav" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px">
+        <button class="btn-ghost" onclick="btsNavegar(-1)">&#8592;</button>
+        <div id="bts-periodo" style="flex:1;text-align:center;font-size:14px;font-weight:800;color:var(--txt)">—</div>
+        <button class="btn-ghost" onclick="btsNavegar(1)">&#8594;</button>
       </div>
     </div>
     <div id="bts-contenido"></div>
@@ -5829,10 +5828,11 @@ function normalizarCanalBTS(canal, material, clase, cliente){
   if(esCanalBTS(c)){
     // El WMS entrega los pedidos BTS con canal "BTS" a secas: se separa por el nombre del cliente.
     if(c.toLowerCase() === 'bts'){
+      // Misma lógica que la consulta ZBTS: gran tienda por nombre; LOC/SAMSONITE/SAXOLINE/XTREM = Locales; el resto Distribuidor
       const cl = String(cliente||'').trim();
-      if(/^loc\b/i.test(cl)) return 'BTS Locales';
-      if(/^(falabella|paris|e-commerce|la polar|hites|ripley|cencosud|comercial\s+eccsa|comerciall?izadora)/i.test(cl)) return 'BTS Grandes Tiendas';
-      return 'BTS Otros';
+      if(typeof ggttNombre === 'function' && ggttNombre(cl)) return 'BTS Grandes Tiendas';
+      if(/LOC|SAMSONITE|SAXOLINE|XTREM/i.test(cl)) return 'BTS Locales';
+      return 'BTS Distribuidor';
     }
     return c;                                            // ya viene como "BTS Algo"
   }
@@ -6736,106 +6736,169 @@ async function compartirComoImagen(ids, nombreArchivo, btnEl){
 }
 
 // ══════════════════════════════════════════════════════════════
-// TAB BTS — carga y producción de BTS separadas del resto
+// TAB BTS — solo BTS: carga y embalado, por Todo / Día / Semana
 // ══════════════════════════════════════════════════════════════
-let _btsRango = 14;
-function btsSetRango(v){ _btsRango = parseInt(v,10)||14; cargarBtsUI(); }
+let _btsModo = 'semana';
+let _btsRef = null;          // fecha de referencia (Date) para Día / Semana
+let _btsDatos = null;        // {carga:[], prod:[], embaladas:Set}
 
-async function cargarBtsUI(){
+function _btsISO(d){ return fechaLocalStr(d); }
+function _btsParse(f){ const [y,m,d]=f.split('-').map(Number); return new Date(y,m-1,d); }
+function _btsLunes(d){ const x=new Date(d.getFullYear(),d.getMonth(),d.getDate()); const w=(x.getDay()+6)%7; x.setDate(x.getDate()-w); return x; }
+function _btsFmt(d){ return String(d.getDate()).padStart(2,'0')+'-'+String(d.getMonth()+1).padStart(2,'0'); }
+
+function btsSetModo(m){ _btsModo = m; _btsRef = new Date(); renderBtsUI(); }
+function btsNavegar(dir){
+  if(!_btsRef) _btsRef = new Date();
+  const d = new Date(_btsRef);
+  d.setDate(d.getDate() + dir*(_btsModo==='semana'?7:1));
+  _btsRef = d; renderBtsUI();
+}
+
+// Nombre de la gran tienda según el cliente (misma lógica de la consulta ZBTS)
+function ggttNombre(cliente){
+  const c = String(cliente||'').toUpperCase();
+  if(c.indexOf('FALABELLA')>=0) return 'Falabella';
+  if(/COMERCIALIZADORA ECCSA|COMERCIAL ECCSA|ECCSA|RIPLEY/.test(c)) return 'Ripley';
+  if(c.indexOf('HITES')>=0 || /COMERCIALL?IZADORA/.test(c)) return 'Hites';   // Ripley (ECCSA) ya se evaluó antes
+  if(c.indexOf('TRICOT')>=0) return 'Tricot';
+  if(c.indexOf('LA POLAR')>=0) return 'La Polar';
+  if(c.indexOf('PARIS')>=0) return 'París';
+  if(c.indexOf('WALMART')>=0) return 'Walmart';
+  return null;
+}
+
+async function cargarBtsUI(recargar){
   const cont = document.getElementById('bts-contenido');
   if(!cont) return;
+  if(!_btsRef) _btsRef = new Date();
+  if(_btsDatos && !recargar){ renderBtsUI(); return; }
   cont.innerHTML = '<div class="card" style="text-align:center;color:var(--txt2);padding:24px">Cargando BTS…</div>';
   try{
-    const hasta = today();
-    const d0 = new Date(); d0.setDate(d0.getDate() - (_btsRango-1));
-    const desde = fechaLocalStr(d0);
-    const [prod, carga, prodBts] = await Promise.all([
-      sbFetchAll(`produccion?select=fecha,canal,tipo,cantidad&fecha=gte.${desde}&fecha=lte.${hasta}&order=id`),
-      sbFetchAll(`entregas_carga?select=id_entrega,fecha_carga,canal,tipo_producto,cantidad&fecha_carga=gte.${desde}&fecha_carga=lte.${hasta}&order=id`),
-      sbFetchAll(`produccion?select=entrega&canal=like.BTS*&fecha=gte.${desde}&fecha=lte.${hasta}&order=id`)
+    const [carga, prod] = await Promise.all([
+      sbFetchAll('entregas_carga?select=id_entrega,fecha_carga,canal,tipo_producto,cantidad,clientenombre&canal=like.BTS*&order=id'),
+      sbFetchAll('produccion?select=fecha,canal,tipo,cantidad,entrega,clientenombre&canal=like.BTS*&order=id')
     ]);
-    const excl = (canal,tipo) => {
-      const c = String(canal||'').trim().toLowerCase();
-      return c==='anulada' || c==='regula' || /insumo/i.test(String(tipo||''));
+    const noInsumo = t => !/insumo/i.test(String(t||''));
+    _btsDatos = {
+      carga: (carga||[]).filter(r=>noInsumo(r.tipo_producto)),
+      prod:  (prod||[]).filter(r=>noInsumo(r.tipo)),
+      embaladas: new Set((prod||[]).map(r=>String(r.entrega||'').trim()).filter(Boolean))
     };
-    const porDia = {};
-    const nuevoDia = () => ({cBts:0,cRes:0,pBts:0,pRes:0});
-    const porCanal = {};
-    BTS_CANALES.forEach(c => porCanal[c] = {c:0,p:0});
-    let cBts=0,cRes=0,pBts=0,pRes=0;
-
-    (carga||[]).forEach(r=>{
-      if(excl(r.canal, r.tipo_producto)) return;
-      const q = r.cantidad||0, f = r.fecha_carga;
-      const dd = porDia[f] || (porDia[f]=nuevoDia());
-      if(esCanalBTS(r.canal)){ cBts+=q; dd.cBts+=q; (porCanal[r.canal]||(porCanal[r.canal]={c:0,p:0})).c+=q; }
-      else { cRes+=q; dd.cRes+=q; }
-    });
-    (prod||[]).forEach(r=>{
-      if(excl(r.canal, r.tipo)) return;
-      const q = r.cantidad||0, f = r.fecha;
-      const dd = porDia[f] || (porDia[f]=nuevoDia());
-      if(esCanalBTS(r.canal)){ pBts+=q; dd.pBts+=q; (porCanal[r.canal]||(porCanal[r.canal]={c:0,p:0})).p+=q; }
-      else { pRes+=q; dd.pRes+=q; }
-    });
-
-    // Entregas BTS cargadas que todavía no tienen nada embalado
-    const embaladas = new Set((prodBts||[]).map(r=>String(r.entrega||'').trim()).filter(Boolean));
-    const pendEnt = new Set(); let pendUds = 0;
-    (carga||[]).forEach(r=>{
-      if(!esCanalBTS(r.canal) || excl(r.canal, r.tipo_producto)) return;
-      const id = String(r.id_entrega||'').trim();
-      if(id && !embaladas.has(id)){ pendEnt.add(id); pendUds += (r.cantidad||0); }
-    });
-
-    const pct = (a,b) => (b>0 ? (a/b*100).toFixed(1).replace('.',',')+'%' : '—');
-    const kpi = (t,v,sub,col) => `<div style="flex:1;min-width:140px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:12px">
-        <div style="font-size:10px;font-weight:700;color:var(--txt2);text-transform:uppercase;letter-spacing:.05em">${t}</div>
-        <div style="font-size:26px;font-weight:900;color:${col||'var(--txt)'};line-height:1.1;margin-top:4px">${v}</div>
-        <div style="font-size:11px;color:var(--txt2);margin-top:3px">${sub}</div></div>`;
-    const th = 'padding:7px 6px;text-align:right;font-size:10px;color:var(--txt2);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap';
-    const td = 'padding:7px 6px;text-align:right;font-size:12px;border-top:1px solid rgba(255,255,255,.07);white-space:nowrap';
-    const tdL = td.replace('text-align:right','text-align:left');
-
-    const filasCanal = Object.keys(porCanal).filter(c => porCanal[c].c>0 || porCanal[c].p>0 || BTS_CANALES.indexOf(c)<3)
-      .map(c => `<tr><td style="${tdL}">🎒 ${c}</td><td style="${td}">${fmtN(porCanal[c].c)}</td><td style="${td}">${fmtN(porCanal[c].p)}</td></tr>`).join('');
-
-    const dias = Object.keys(porDia).sort().reverse();
-    const filasDia = dias.map(f=>{
-      const x = porDia[f]; const [y,m,dd] = f.split('-');
-      return `<tr><td style="${tdL}">${dd}-${m}</td>
-        <td style="${td};color:#F5A524;font-weight:700">${fmtN(x.cBts)}</td><td style="${td}">${fmtN(x.cRes)}</td><td style="${td}">${pct(x.cBts,x.cBts+x.cRes)}</td>
-        <td style="${td};color:#F5A524;font-weight:700">${fmtN(x.pBts)}</td><td style="${td}">${fmtN(x.pRes)}</td><td style="${td}">${pct(x.pBts,x.pBts+x.pRes)}</td></tr>`;
-    }).join('');
-
-    cont.innerHTML = `
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
-        ${kpi('Carga BTS', fmtN(cBts), pct(cBts,cBts+cRes)+' de la carga total','#F5A524')}
-        ${kpi('Embalado BTS', fmtN(pBts), pct(pBts,pBts+pRes)+' de lo embalado','#F5A524')}
-        ${kpi('Embalado / Cargado', pct(pBts,cBts), 'BTS en el período')}
-        ${kpi('Entregas BTS sin embalar', fmtN(pendEnt.size), fmtN(pendUds)+' uds sin ningún embalaje')}
-      </div>
-      <div class="card">
-        <div class="card-title" style="margin-bottom:8px">Por canal · ${desde.split('-').reverse().join('-')} al ${hasta.split('-').reverse().join('-')}</div>
-        <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
-          <thead><tr><th style="${th};text-align:left">Canal</th><th style="${th}">Carga</th><th style="${th}">Embalado</th></tr></thead>
-          <tbody>${filasCanal}
-            <tr><td style="${tdL};font-weight:800">Total BTS</td><td style="${td};font-weight:800;color:#F5A524">${fmtN(cBts)}</td><td style="${td};font-weight:800;color:#F5A524">${fmtN(pBts)}</td></tr>
-            <tr><td style="${tdL}">Resto (sin BTS)</td><td style="${td}">${fmtN(cRes)}</td><td style="${td}">${fmtN(pRes)}</td></tr>
-            <tr><td style="${tdL};font-weight:800">Total</td><td style="${td};font-weight:800">${fmtN(cBts+cRes)}</td><td style="${td};font-weight:800">${fmtN(pBts+pRes)}</td></tr>
-          </tbody></table></div>
-      </div>
-      <div class="card">
-        <div class="card-title" style="margin-bottom:8px">Por día</div>
-        <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
-          <thead><tr><th style="${th};text-align:left">Día</th><th style="${th}">Carga BTS</th><th style="${th}">Carga resto</th><th style="${th}">% BTS</th><th style="${th}">Emb. BTS</th><th style="${th}">Emb. resto</th><th style="${th}">% BTS</th></tr></thead>
-          <tbody>${filasDia || `<tr><td colspan="7" style="${tdL};color:var(--txt2)">Sin datos en el período</td></tr>`}</tbody></table></div>
-        <div style="font-size:10px;color:var(--txt3,#5D7396);margin-top:8px;line-height:1.4">Excluye insumos, Anulada y Regula. "Sin embalar" = entregas BTS cargadas que no tienen ninguna unidad embalada en el período.</div>
-      </div>`;
+    renderBtsUI();
   }catch(e){
     console.error('cargarBtsUI', e);
     cont.innerHTML = '<div class="card" style="color:#EF4444">No se pudo cargar BTS: '+(e.message||e)+'</div>';
   }
+}
+
+function renderBtsUI(){
+  const cont = document.getElementById('bts-contenido');
+  if(!cont) return;
+  if(!_btsDatos){ cargarBtsUI(); return; }
+  if(!_btsRef) _btsRef = new Date();
+
+  // selector
+  ['todo','dia','semana'].forEach(m=>{
+    const b = document.getElementById('bts-m-'+m);
+    if(b){ b.style.background = (m===_btsModo)?'#F5A524':''; b.style.color = (m===_btsModo)?'#1a1203':''; b.style.fontWeight = (m===_btsModo)?'800':''; }
+  });
+  const nav = document.getElementById('bts-nav');
+  if(nav) nav.style.display = (_btsModo==='todo') ? 'none' : 'flex';
+
+  // período
+  let desde = '0000-01-01', hasta = '9999-12-31', titulo = 'Toda la temporada BTS';
+  if(_btsModo==='dia'){
+    desde = hasta = _btsISO(_btsRef);
+    const dn = ['dom','lun','mar','mié','jue','vie','sáb'][_btsRef.getDay()];
+    titulo = dn+' '+_btsFmt(_btsRef);
+  } else if(_btsModo==='semana'){
+    const l = _btsLunes(_btsRef), dom = new Date(l); dom.setDate(l.getDate()+6);
+    desde = _btsISO(l); hasta = _btsISO(dom);
+    titulo = 'Semana '+_btsFmt(l)+' al '+_btsFmt(dom);
+  }
+  const per = document.getElementById('bts-periodo'); if(per) per.textContent = titulo;
+
+  const enRango = f => f>=desde && f<=hasta;
+  const carga = _btsDatos.carga.filter(r=>enRango(r.fecha_carga));
+  const prod  = _btsDatos.prod.filter(r=>enRango(r.fecha));
+
+  // totales, por canal, por tienda GGTT y por día
+  let cTot=0, pTot=0;
+  const canales = {};                 // canal -> {c,p}
+  const tiendas = {};                 // nombre GGTT -> {c,p}
+  const porDia = {};                  // fecha -> {c,p}
+  const sumar = (obj,k,campo,q)=>{ (obj[k]||(obj[k]={c:0,p:0}))[campo]+=q; };
+  carga.forEach(r=>{
+    const q=r.cantidad||0; cTot+=q;
+    sumar(canales, r.canal, 'c', q); sumar(porDia, r.fecha_carga, 'c', q);
+    if(r.canal==='BTS Grandes Tiendas') sumar(tiendas, ggttNombre(r.clientenombre)||'Otras GGTT', 'c', q);
+  });
+  prod.forEach(r=>{
+    const q=r.cantidad||0; pTot+=q;
+    sumar(canales, r.canal, 'p', q); sumar(porDia, r.fecha, 'p', q);
+    if(r.canal==='BTS Grandes Tiendas') sumar(tiendas, ggttNombre(r.clientenombre)||'Otras GGTT', 'p', q);
+  });
+
+  // entregas BTS cargadas en el período que no tienen nada embalado
+  const pendEnt = new Set(); let pendUds = 0;
+  carga.forEach(r=>{
+    const id = String(r.id_entrega||'').trim();
+    if(id && !_btsDatos.embaladas.has(id)){ pendEnt.add(id); pendUds += (r.cantidad||0); }
+  });
+
+  const pct = (a,b) => (b>0 ? (a/b*100).toFixed(1).replace('.',',')+'%' : '—');
+  const kpi = (t,v,sub,col) => `<div style="flex:1;min-width:140px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:12px">
+      <div style="font-size:10px;font-weight:700;color:var(--txt2);text-transform:uppercase;letter-spacing:.05em">${t}</div>
+      <div style="font-size:26px;font-weight:900;color:${col||'var(--txt)'};line-height:1.1;margin-top:4px">${v}</div>
+      <div style="font-size:11px;color:var(--txt2);margin-top:3px">${sub}</div></div>`;
+  const th = 'padding:7px 6px;text-align:right;font-size:10px;color:var(--txt2);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap';
+  const td = 'padding:7px 6px;text-align:right;font-size:12px;border-top:1px solid rgba(255,255,255,.07);white-space:nowrap';
+  const tdL = td.replace('text-align:right','text-align:left');
+
+  // filas por canal (GGTT con sus tiendas debajo)
+  let filasCanal = '';
+  const orden = ['BTS Locales','BTS Grandes Tiendas','BTS Distribuidor','BTS Otros'];
+  orden.concat(Object.keys(canales).filter(c=>orden.indexOf(c)<0)).forEach(c=>{
+    const v = canales[c] || {c:0,p:0};
+    if(!v.c && !v.p && c==='BTS Otros') return;
+    filasCanal += `<tr><td style="${tdL};font-weight:700">🎒 ${c}</td><td style="${td};font-weight:700">${fmtN(v.c)}</td><td style="${td};font-weight:700">${fmtN(v.p)}</td></tr>`;
+    if(c==='BTS Grandes Tiendas'){
+      Object.keys(tiendas).sort((a,b)=>(tiendas[b].c+tiendas[b].p)-(tiendas[a].c+tiendas[a].p)).forEach(n=>{
+        filasCanal += `<tr><td style="${tdL};padding-left:24px;color:var(--txt2)">↳ ${n}</td><td style="${td};color:var(--txt2)">${fmtN(tiendas[n].c)}</td><td style="${td};color:var(--txt2)">${fmtN(tiendas[n].p)}</td></tr>`;
+      });
+    }
+  });
+
+  // tabla por día (no se muestra en modo Día)
+  const dias = Object.keys(porDia).sort().reverse();
+  const filasDia = dias.map(f=>{
+    const x = porDia[f]; const d = _btsParse(f);
+    return `<tr><td style="${tdL}">${['dom','lun','mar','mié','jue','vie','sáb'][d.getDay()]} ${_btsFmt(d)}</td><td style="${td}">${fmtN(x.c)}</td><td style="${td}">${fmtN(x.p)}</td></tr>`;
+  }).join('');
+
+  cont.innerHTML = `
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+      ${kpi('Carga BTS', fmtN(cTot), 'unidades cargadas','#F5A524')}
+      ${kpi('Embalado BTS', fmtN(pTot), 'unidades embaladas','#F5A524')}
+      ${kpi('Embalado / Cargado', pct(pTot,cTot), 'avance en el período')}
+      ${kpi('Entregas sin embalar', fmtN(pendEnt.size), fmtN(pendUds)+' uds sin ningún embalaje')}
+    </div>
+    <div class="card">
+      <div class="card-title" style="margin-bottom:8px">Por canal</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+        <thead><tr><th style="${th};text-align:left">Canal</th><th style="${th}">Carga</th><th style="${th}">Embalado</th></tr></thead>
+        <tbody>${filasCanal}
+          <tr><td style="${tdL};font-weight:800">Total BTS</td><td style="${td};font-weight:800;color:#F5A524">${fmtN(cTot)}</td><td style="${td};font-weight:800;color:#F5A524">${fmtN(pTot)}</td></tr>
+        </tbody></table></div>
+    </div>
+    ${_btsModo==='dia' ? '' : `<div class="card">
+      <div class="card-title" style="margin-bottom:8px">Por día</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+        <thead><tr><th style="${th};text-align:left">Día</th><th style="${th}">Carga</th><th style="${th}">Embalado</th></tr></thead>
+        <tbody>${filasDia || `<tr><td colspan="3" style="${tdL};color:var(--txt2)">Sin datos BTS en el período</td></tr>`}</tbody></table></div>
+    </div>`}
+    <div style="font-size:10px;color:var(--txt3,#5D7396);margin:4px 2px 0;line-height:1.4">Solo BTS. Excluye insumos. "Sin embalar" = entregas BTS cargadas sin ninguna unidad embalada.</div>`;
 }
 
 let _tabActual = null; // tab actualmente visible
