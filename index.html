@@ -5635,7 +5635,8 @@ async function handleFile(file){
       const hora=/^\d{1,2}$/.test(horaStr) ? horaStr.padStart(2,'0')+':00:00' : horaStr.slice(0,8);
       const materialP=(r['Material']||r['material']||r['CodigoMaterial']||r['Codigo']||r['Articulo']||'').toString().trim();
       const tipoEntrega=(r['TipoEntrega']||r['Tipo Entrega']||r['tipo_entrega']||'').toString().trim();
-      const canal=normalizarCanalBTS((r['Canal']||'').toString().trim(), materialP, tipoEntrega, (r['Cliente']||r['ClienteNombre']||'').toString().trim());
+      // Si el archivo trae la clase de entrega, ella decide si es BTS (no el material)
+      const canal=normalizarCanalBTS((r['Canal']||'').toString().trim(), tipoEntrega ? '' : materialP, tipoEntrega, (r['Cliente']||r['ClienteNombre']||'').toString().trim());
       const ruta=(r['Ruta']||'').toString().trim();
       const mesa=(r['Meson']||r['MesaEmbalaje']||'').toString().trim();
       const entrega=(r['Entrega']||r['entrega']||'').toString().trim();
@@ -6738,6 +6739,10 @@ async function compartirComoImagen(ids, nombreArchivo, btnEl){
 // ══════════════════════════════════════════════════════════════
 // TAB BTS — solo BTS: carga y embalado, por Todo / Día / Semana
 // ══════════════════════════════════════════════════════════════
+// Inicio de la temporada BTS: acota las consultas (usan el índice por fecha; sin esto hay timeout)
+const BTS_DESDE = '2026-11-01';
+// Igualdad exacta (usa el índice por canal); 'BTS' suelto = datos antiguos sin separar
+const BTS_IN = encodeURIComponent('("BTS","BTS Locales","BTS Grandes Tiendas","BTS Distribuidor","BTS Otros")');
 let _btsModo = 'semana';
 let _btsRef = null;          // fecha de referencia (Date) para Día / Semana
 let _btsDatos = null;        // {carga:[], prod:[], embaladas:Set}
@@ -6776,8 +6781,8 @@ async function cargarBtsUI(recargar){
   cont.innerHTML = '<div class="card" style="text-align:center;color:var(--txt2);padding:24px">Cargando BTS…</div>';
   try{
     const [carga, prod] = await Promise.all([
-      sbFetchAll('entregas_carga?select=id_entrega,fecha_carga,canal,tipo_producto,cantidad,clientenombre&canal=like.BTS*&order=id'),
-      sbFetchAll('produccion?select=fecha,canal,tipo,cantidad,entrega,clientenombre&canal=like.BTS*&order=id')
+      sbFetchAll('entregas_carga?select=id_entrega,fecha_carga,canal,tipo_producto,cantidad,clientenombre&fecha_carga=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha_carga,id'),
+      sbFetchAll('produccion?select=fecha,canal,tipo,cantidad,entrega,clientenombre&fecha=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha,id')
     ]);
     const noInsumo = t => !/insumo/i.test(String(t||''));
     _btsDatos = {
@@ -6807,7 +6812,7 @@ function renderBtsUI(){
   if(nav) nav.style.display = (_btsModo==='todo') ? 'none' : 'flex';
 
   // período
-  let desde = '0000-01-01', hasta = '9999-12-31', titulo = 'Toda la temporada BTS';
+  let desde = '0000-01-01', hasta = '9999-12-31', titulo = 'Toda la temporada BTS (desde 01-11)';
   if(_btsModo==='dia'){
     desde = hasta = _btsISO(_btsRef);
     const dn = ['dom','lun','mar','mié','jue','vie','sáb'][_btsRef.getDay()];
