@@ -6773,6 +6773,41 @@ function ggttNombre(cliente){
   return null;
 }
 
+function btsSpark(vals,color){
+  if(!vals || vals.length<2) return '';
+  const w=64,h=18,max=Math.max.apply(null,vals.concat([1]));
+  const pts=vals.map((v,i)=>(((i/(vals.length-1))*(w-2))+1).toFixed(1)+','+(h-1-(v/max)*(h-3)).toFixed(1)).join(' ');
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" style="vertical-align:middle"><polyline fill="none" stroke="${color||'#22C55E'}" stroke-width="1.6" stroke-linejoin="round" points="${pts}"/></svg>`;
+}
+function btsChartBarras(fechas,c,p){
+  const W=340,H=150,L=34,B=20,T=10,n=fechas.length;
+  const max=Math.max.apply(null,c.concat(p).concat([1]));
+  const gw=(W-L-4)/n, bw=Math.max(2,Math.min(12,gw/2-1));
+  let g=`<line x1="${L}" y1="${H-B}" x2="${W}" y2="${H-B}" stroke="rgba(255,255,255,.15)"/>`;
+  g+=`<text x="${L-4}" y="${T+4}" text-anchor="end" font-size="9" fill="#8DA2C0">${fmtN(max)}</text><text x="${L-4}" y="${H-B}" text-anchor="end" font-size="9" fill="#8DA2C0">0</text>`;
+  const paso=Math.ceil(n/7);
+  fechas.forEach((f,i)=>{
+    const x=L+i*gw+gw/2, hc=(c[i]/max)*(H-B-T), hp=(p[i]/max)*(H-B-T);
+    g+=`<rect x="${(x-bw-0.5).toFixed(1)}" y="${(H-B-hc).toFixed(1)}" width="${bw}" height="${hc.toFixed(1)}" fill="#F5A524" rx="1"/>`;
+    g+=`<rect x="${(x+0.5).toFixed(1)}" y="${(H-B-hp).toFixed(1)}" width="${bw}" height="${hp.toFixed(1)}" fill="#22C55E" rx="1"/>`;
+    if(i%paso===0) g+=`<text x="${x.toFixed(1)}" y="${H-6}" text-anchor="middle" font-size="9" fill="#8DA2C0">${f.slice(8)}-${f.slice(5,7)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${g}</svg>`;
+}
+function btsChartLinea(fechas,vals,color){
+  const W=340,H=130,L=34,B=20,T=10,n=fechas.length;
+  const max=Math.max.apply(null,vals.concat([1])), min=Math.min.apply(null,vals.concat([0]));
+  const rng=(max-min)||1, step=n>1?(W-L-6)/(n-1):0;
+  const pts=vals.map((v,i)=>(L+i*step).toFixed(1)+','+(T+(1-(v-min)/rng)*(H-B-T)).toFixed(1)).join(' ');
+  let g=`<line x1="${L}" y1="${H-B}" x2="${W}" y2="${H-B}" stroke="rgba(255,255,255,.15)"/>`;
+  g+=`<text x="${L-4}" y="${T+4}" text-anchor="end" font-size="9" fill="#8DA2C0">${fmtN(max)}</text><text x="${L-4}" y="${H-B}" text-anchor="end" font-size="9" fill="#8DA2C0">${fmtN(min)}</text>`;
+  g+=`<polyline fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" points="${pts}"/>`;
+  const paso=Math.ceil(n/7);
+  fechas.forEach((f,i)=>{ if(i%paso===0) g+=`<text x="${(L+i*step).toFixed(1)}" y="${H-6}" text-anchor="middle" font-size="9" fill="#8DA2C0">${f.slice(8)}-${f.slice(5,7)}</text>`; });
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${g}</svg>`;
+}
+function btsRangoFechas(a,b){ const out=[]; const d=_btsParse(a), fin=_btsParse(b); while(d<=fin){ out.push(_btsISO(d)); d.setDate(d.getDate()+1); } return out; }
+
 async function cargarBtsUI(recargar){
   const cont = document.getElementById('bts-contenido');
   if(!cont) return;
@@ -6782,7 +6817,7 @@ async function cargarBtsUI(recargar){
   try{
     const [carga, prod] = await Promise.all([
       sbFetchAll('entregas_carga?select=id_entrega,fecha_carga,canal,tipo_producto,cantidad,clientenombre&fecha_carga=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha_carga,id'),
-      sbFetchAll('produccion?select=fecha,canal,tipo,cantidad,entrega,clientenombre&fecha=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha,id')
+      sbFetchAll('produccion?select=fecha,canal,tipo,cantidad,entrega,clientenombre,mesa,nombre,usuario&fecha=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha,id')
     ]);
     const noInsumo = t => !/insumo/i.test(String(t||''));
     _btsDatos = {
@@ -6845,6 +6880,89 @@ function renderBtsUI(){
     if(r.canal==='BTS Grandes Tiendas') sumar(tiendas, ggttNombre(r.clientenombre)||'Otras GGTT', 'p', q);
   });
 
+  const pct = (a,b) => (b>0 ? (a/b*100).toFixed(1).replace('.',',')+'%' : '—');
+  const th = 'padding:7px 6px;text-align:right;font-size:10px;color:var(--txt2);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap';
+  const td = 'padding:7px 6px;text-align:right;font-size:12px;border-top:1px solid rgba(255,255,255,.07);white-space:nowrap';
+  const tdL = td.replace('text-align:right','text-align:left');
+
+  // ── período anterior (para comparar) ──
+  let deltaC='', deltaP='';
+  if(_btsModo!=='todo'){
+    const ant = new Date(_btsRef); ant.setDate(ant.getDate() - (_btsModo==='semana'?7:1));
+    let d2, h2;
+    if(_btsModo==='dia'){ d2=h2=_btsISO(ant); }
+    else { const l=_btsLunes(ant), dm=new Date(l); dm.setDate(l.getDate()+6); d2=_btsISO(l); h2=_btsISO(dm); }
+    let c2=0,p2=0;
+    _btsDatos.carga.forEach(r=>{ if(r.fecha_carga>=d2 && r.fecha_carga<=h2) c2+=(r.cantidad||0); });
+    _btsDatos.prod.forEach(r=>{ if(r.fecha>=d2 && r.fecha<=h2) p2+=(r.cantidad||0); });
+    const et = _btsModo==='semana' ? 'sem. anterior' : 'día anterior';
+    const dl = (a,b) => b>0 ? ((a>=b?'▲ ':'▼ ')+Math.abs((a-b)/b*100).toFixed(0)+'% vs '+et+' ('+fmtN(b)+')') : '';
+    deltaC = dl(cTot,c2); deltaP = dl(pTot,p2);
+  }
+
+  // ── embalado por mesón y por embaladora ──
+  const hoyISO = _btsISO(new Date());
+  const finVent = (hasta<'9999' ? (hasta>hoyISO?hoyISO:hasta) : hoyISO);
+  const primera = Object.keys(porDia).sort()[0] || finVent;
+  let diasPer = [];
+  if(_btsModo==='semana') diasPer = btsRangoFechas(desde, finVent<desde?desde:(finVent<hasta?finVent:hasta));
+  else if(_btsModo==='todo') diasPer = btsRangoFechas(primera, hoyISO);
+  const porMeson = {}, porEmb = {};
+  prod.forEach(r=>{
+    const q=r.cantidad||0;
+    const m = String(r.mesa||'').trim() || 'Sin mesón';
+    const e = String(r.nombre||'').trim() || String(r.usuario||'').trim() || 'Sin nombre';
+    [[porMeson,m],[porEmb,e]].forEach(([o,k])=>{
+      const x = o[k] || (o[k]={u:0,dias:{}});
+      x.u+=q; x.dias[r.fecha]=(x.dias[r.fecha]||0)+q;
+    });
+  });
+  const filasRank = (o, conDias) => Object.keys(o).sort((a,b)=>o[b].u-o[a].u).map(k=>{
+    const x=o[k], nd=Object.keys(x.dias).length;
+    const serie = diasPer.length>1 ? diasPer.map(f=>x.dias[f]||0) : null;
+    return `<tr><td style="${tdL}">${k}</td><td style="${td};font-weight:700">${fmtN(x.u)}</td>
+      <td style="${td}">${pct(x.u,pTot)}</td>
+      ${conDias?`<td style="${td}">${nd}</td><td style="${td}">${nd?fmtN(x.u/nd):'—'}</td>`:''}
+      <td style="${td};text-align:center">${serie?btsSpark(serie,'#22C55E'):''}</td></tr>`;
+  }).join('');
+  const sinProd = `<tr><td colspan="6" style="${tdL};color:var(--txt2)">Sin embalado BTS en el período</td></tr>`;
+  const mesonHtml = `<div class="card">
+      <div class="card-title" style="margin-bottom:8px">Embalado BTS por mesón</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+        <thead><tr><th style="${th};text-align:left">Mesón</th><th style="${th}">Uds</th><th style="${th}">%</th><th style="${th};text-align:center">Tendencia</th></tr></thead>
+        <tbody>${filasRank(porMeson,false) || sinProd}</tbody></table></div></div>`;
+  const embHtml = `<div class="card">
+      <div class="card-title" style="margin-bottom:8px">Embalado BTS por embaladora</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
+        <thead><tr><th style="${th};text-align:left">Embaladora</th><th style="${th}">Uds</th><th style="${th}">%</th><th style="${th}">Días</th><th style="${th}">Prom/día</th><th style="${th};text-align:center">Tendencia</th></tr></thead>
+        <tbody>${filasRank(porEmb,true) || sinProd}</tbody></table></div></div>`;
+
+  // ── tendencias: últimos 14 días al cierre del período (o toda la temporada) ──
+  let tendHtml = '';
+  {
+    const fin = (hasta<'9999' ? (hasta>hoyISO?hoyISO:hasta) : hoyISO);
+    let ini;
+    if(_btsModo==='todo') ini = primera;
+    else { const d=_btsParse(fin); d.setDate(d.getDate()-13); ini=_btsISO(d); }
+    const fechasT = btsRangoFechas(ini<=fin?ini:fin, fin);
+    const dayC = {}, dayP = {};
+    _btsDatos.carga.forEach(r=>{ dayC[r.fecha_carga]=(dayC[r.fecha_carga]||0)+(r.cantidad||0); });
+    _btsDatos.prod.forEach(r=>{ dayP[r.fecha]=(dayP[r.fecha]||0)+(r.cantidad||0); });
+    // pendiente acumulado desde el inicio de la temporada
+    let acC=0, acP=0; const pend = {};
+    btsRangoFechas(BTS_DESDE, fin).forEach(f=>{ acC+=dayC[f]||0; acP+=dayP[f]||0; pend[f]=acC-acP; });
+    const serC = fechasT.map(f=>dayC[f]||0), serP = fechasT.map(f=>dayP[f]||0), serPend = fechasT.map(f=>pend[f]||0);
+    const tit = _btsModo==='todo' ? 'toda la temporada' : 'últimos 14 días';
+    tendHtml = `<div class="card">
+      <div class="card-title" style="margin-bottom:4px">Tendencia diaria · ${tit}</div>
+      <div style="font-size:11px;color:var(--txt2);margin-bottom:6px"><span style="color:#F5A524">■</span> Carga &nbsp; <span style="color:#22C55E">■</span> Embalado</div>
+      ${btsChartBarras(fechasT,serC,serP)}
+      <div class="card-title" style="margin:14px 0 4px">Pendiente acumulado (cargado − embalado)</div>
+      ${btsChartLinea(fechasT,serPend,'#EF4444')}
+      <div style="font-size:10px;color:var(--txt3,#5D7396);margin-top:4px">Si la línea sube, se está cargando más de lo que se embala.</div>
+    </div>`;
+  }
+
   // entregas BTS cargadas en el período que no tienen nada embalado
   const pendEnt = new Set(); let pendUds = 0;
   carga.forEach(r=>{
@@ -6852,15 +6970,10 @@ function renderBtsUI(){
     if(id && !_btsDatos.embaladas.has(id)){ pendEnt.add(id); pendUds += (r.cantidad||0); }
   });
 
-  const pct = (a,b) => (b>0 ? (a/b*100).toFixed(1).replace('.',',')+'%' : '—');
   const kpi = (t,v,sub,col) => `<div style="flex:1;min-width:140px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:12px">
       <div style="font-size:10px;font-weight:700;color:var(--txt2);text-transform:uppercase;letter-spacing:.05em">${t}</div>
       <div style="font-size:26px;font-weight:900;color:${col||'var(--txt)'};line-height:1.1;margin-top:4px">${v}</div>
       <div style="font-size:11px;color:var(--txt2);margin-top:3px">${sub}</div></div>`;
-  const th = 'padding:7px 6px;text-align:right;font-size:10px;color:var(--txt2);text-transform:uppercase;letter-spacing:.04em;white-space:nowrap';
-  const td = 'padding:7px 6px;text-align:right;font-size:12px;border-top:1px solid rgba(255,255,255,.07);white-space:nowrap';
-  const tdL = td.replace('text-align:right','text-align:left');
-
   // filas por canal (GGTT con sus tiendas debajo)
   let filasCanal = '';
   const orden = ['BTS Locales','BTS Grandes Tiendas','BTS Distribuidor','BTS Otros'];
@@ -6884,8 +6997,8 @@ function renderBtsUI(){
 
   cont.innerHTML = `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
-      ${kpi('Carga BTS', fmtN(cTot), 'unidades cargadas','#F5A524')}
-      ${kpi('Embalado BTS', fmtN(pTot), 'unidades embaladas','#F5A524')}
+      ${kpi('Carga BTS', fmtN(cTot), 'unidades cargadas'+(deltaC?'<br>'+deltaC:''),'#F5A524')}
+      ${kpi('Embalado BTS', fmtN(pTot), 'unidades embaladas'+(deltaP?'<br>'+deltaP:''),'#F5A524')}
       ${kpi('Embalado / Cargado', pct(pTot,cTot), 'avance en el período')}
       ${kpi('Entregas sin embalar', fmtN(pendEnt.size), fmtN(pendUds)+' uds sin ningún embalaje')}
     </div>
@@ -6897,6 +7010,9 @@ function renderBtsUI(){
           <tr><td style="${tdL};font-weight:800">Total BTS</td><td style="${td};font-weight:800;color:#F5A524">${fmtN(cTot)}</td><td style="${td};font-weight:800;color:#F5A524">${fmtN(pTot)}</td></tr>
         </tbody></table></div>
     </div>
+    ${tendHtml}
+    ${mesonHtml}
+    ${embHtml}
     ${_btsModo==='dia' ? '' : `<div class="card">
       <div class="card-title" style="margin-bottom:8px">Por día</div>
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
