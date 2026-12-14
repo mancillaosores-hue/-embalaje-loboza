@@ -6964,7 +6964,6 @@ function renderBtsUI(){
       ${kpi('Embalado / Cargado', pct(pTot,cTot), 'avance en el período')}
       ${kpi('Entregas sin embalar', fmtN(pendEnt.size), fmtN(pendUds)+' uds sin ningún embalaje')}
     </div>
-    ${_btsDatos.excUds>0 ? `<div style="margin:-2px 2px 10px;font-size:11px;color:var(--txt2);line-height:1.4">Embalado ajustado a la carga: se descartaron ${fmtN(_btsDatos.excUds)} uds en ${fmtN(_btsDatos.excEnt)} entregas que tenían más embalado que cargado.</div>` : ''}
     <div class="card">
       <div class="card-title" style="margin-bottom:8px">Por canal</div>
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
