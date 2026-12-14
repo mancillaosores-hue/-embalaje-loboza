@@ -6784,13 +6784,32 @@ async function cargarBtsUI(recargar){
   try{
     const [carga, prod] = await Promise.all([
       sbFetchAll('entregas_carga?select=id_entrega,fecha_carga,canal,tipo_producto,cantidad,clientenombre&fecha_carga=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha_carga,id'),
-      sbFetchAll('produccion?select=fecha,canal,tipo,cantidad,entrega,clientenombre,mesa,nombre,usuario&fecha=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha,id')
+      sbFetchAll('produccion?select=fecha,canal,tipo,cantidad,entrega,clientenombre,mesa,nombre,usuario,hora,id&fecha=gte.'+BTS_DESDE+'&canal=in.'+BTS_IN+'&order=fecha,id')
     ]);
     const noInsumo = t => !/insumo/i.test(String(t||''));
+    const cargaOk = (carga||[]).filter(r=>noInsumo(r.tipo_producto));
+    const prodOk  = (prod||[]).filter(r=>noInsumo(r.tipo));
+    // Lo embalado de una entrega nunca puede superar lo cargado: el excedente se descarta
+    // (se descartan los últimos escaneos de la entrega) y se informa en pantalla.
+    const cargaPorEnt = {};
+    cargaOk.forEach(r=>{ const k=String(r.id_entrega||'').trim(); if(k) cargaPorEnt[k]=(cargaPorEnt[k]||0)+(r.cantidad||0); });
+    const ordenadas = prodOk.slice().sort((a,b)=> (a.fecha+' '+(a.hora||'')+' '+(a.id||'')) < (b.fecha+' '+(b.hora||'')+' '+(b.id||'')) ? -1 : 1);
+    const acum = {}, entExc = new Set(); let udsExc = 0;
+    const prodAjust = [];
+    ordenadas.forEach(r=>{
+      const k = String(r.entrega||'').trim(), q = r.cantidad||0;
+      if(!k || cargaPorEnt[k]===undefined){ prodAjust.push(r); return; }   // sin carga cargada: no se puede comparar
+      const usado = acum[k]||0, libre = Math.max(0, cargaPorEnt[k]-usado);
+      const keep = Math.min(q, libre);
+      acum[k] = usado + keep;
+      if(keep>0) prodAjust.push(keep===q ? r : Object.assign({}, r, {cantidad:keep}));
+      if(keep<q){ udsExc += (q-keep); entExc.add(k); }
+    });
     _btsDatos = {
-      carga: (carga||[]).filter(r=>noInsumo(r.tipo_producto)),
-      prod:  (prod||[]).filter(r=>noInsumo(r.tipo)),
-      embaladas: new Set((prod||[]).map(r=>String(r.entrega||'').trim()).filter(Boolean))
+      carga: cargaOk,
+      prod:  prodAjust,
+      embaladas: new Set(prodOk.map(r=>String(r.entrega||'').trim()).filter(Boolean)),
+      excUds: udsExc, excEnt: entExc.size
     };
     renderBtsUI();
   }catch(e){
@@ -6945,6 +6964,7 @@ function renderBtsUI(){
       ${kpi('Embalado / Cargado', pct(pTot,cTot), 'avance en el período')}
       ${kpi('Entregas sin embalar', fmtN(pendEnt.size), fmtN(pendUds)+' uds sin ningún embalaje')}
     </div>
+    ${_btsDatos.excUds>0 ? `<div style="margin:-2px 2px 10px;font-size:11px;color:var(--txt2);line-height:1.4">Embalado ajustado a la carga: se descartaron ${fmtN(_btsDatos.excUds)} uds en ${fmtN(_btsDatos.excEnt)} entregas que tenían más embalado que cargado.</div>` : ''}
     <div class="card">
       <div class="card-title" style="margin-bottom:8px">Por canal</div>
       <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse">
